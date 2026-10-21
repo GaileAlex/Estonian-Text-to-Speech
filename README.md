@@ -108,7 +108,7 @@ The answer is a WAV file (`audio/wav`). The errors are `application/problem+json
 
 ## Configuration
 
-`src/main/resources/application.properties`; in Docker the environment variables of `docker-compose.yml` override it.
+`src/main/resources/application.yml`; in Docker the environment variables of `docker-compose.yml` override it.
 
 | Property                             | Default                   | Description                                       |
 |--------------------------------------|---------------------------|---------------------------------------------------|
