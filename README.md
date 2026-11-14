@@ -105,7 +105,7 @@ Environment variables of the `supertonic` service:
 
 | Variable           | Default | Description                                                                 |
 |--------------------|---------|-----------------------------------------------------------------------------|
-| `TTS_GAIN`         | `1.4`   | gain of the audio: the voices are at −25 LUFS, with 1.4 F5 is at −22.3 LUFS, the old kylli was at −21.7; the peaks are rounded off above 0.8 |
+| `TTS_GAIN`         | `1.0`   | gain of the audio: the voices are at −25 LUFS, as Kokoro (chosen on 2026-11-14); 1.4 would give the −22 LUFS of the old kylli; the peaks are rounded off above 0.8 |
 | `TTS_NORMAL_SPEED` | `1.05`  | the model speed for the speed 1.0 of CV                                     |
 | `TTS_WORKERS`      | `4`     | sentences synthesized at once                                               |
 | `TTS_THREADS`      | `3`     | ONNX Runtime threads of each                                                |

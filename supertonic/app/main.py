@@ -47,9 +47,10 @@ async def lifespan(_: FastAPI):
                               steps=int(os.getenv('TTS_STEPS', '8')),
                               # the rate of the old worker: the same size of the answers for CV and the browsers
                               rate=int(os.getenv('TTS_SAMPLE_RATE', '22050')),
-                              # the voices of Supertonic are at -25 LUFS (as Kokoro), the old default voice kylli
-                              # was at -21.7 (after its volume 0.5): 1.4 brings F5 to -22.2
-                              gain=float(os.getenv('TTS_GAIN', '1.4')),
+                              # the voices of Supertonic are at -25 LUFS, as Kokoro, the English voice of the same
+                              # chat; the owner chose that over the -21.7 of the old kylli (after its volume 0.5),
+                              # which 1.4 would give
+                              gain=float(os.getenv('TTS_GAIN', '1.0')),
                               # the default speed of Supertonic, the pace the voices were chosen at; the old voices
                               # spoke 15-25% faster at 1.0
                               normal_speed=float(os.getenv('TTS_NORMAL_SPEED', '1.05')))
