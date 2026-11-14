@@ -1,5 +1,24 @@
 services:
+  # Supertonic 3 on the CPU (supertonic/): the API of spring-app (POST /api/tts -> WAV), the old voice names mapped
+  # to its styles. cv-app calls it at http://estonian-tts-supertonic-1:8380 (ESTONIAN_TTS_URL in the compose of CV)
+  supertonic:
+    build:
+      context: ./supertonic
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8380:8380"
+    environment:
+      - TZ=Europe/Tallinn
+    # the sentences of a text are synthesized at once (4 workers x 3 threads); the limit leaves cores to cv-app,
+    # Whisper and Ollama. Its memory is about 0.7 GB
+    cpus: 8
+    mem_limit: 2g
+    networks:
+      - kokoro-net
+
+  # The old TartuNLP stack, kept as the fallback: it starts only with its profile, see README "TartuNLP fallback"
   rabbitmq:
+    profiles: [ tartunlp ]
     # 3.x gets no fixes any more. The minor version is pinned: each minor may deny one more deprecated feature
     image: rabbitmq:4.3-management
     hostname: rabbitmq
@@ -22,6 +41,7 @@ services:
       - kokoro-net
 
   tts-worker:
+    profiles: [ tartunlp ]
     build:
       context: ./docker/tts-worker
     command: --model-name multispeaker --model-config /app/config/config.yaml
@@ -47,12 +67,14 @@ services:
               capabilities: [ gpu ]
 
   spring-app:
+    profiles: [ tartunlp ]
     build:
       context: .
       dockerfile: docker/app/Dockerfile
     restart: unless-stopped
     depends_on:
       - rabbitmq
+    # the same host port as supertonic: only one of them runs
     ports:
       - "127.0.0.1:8380:8380"
     environment:
