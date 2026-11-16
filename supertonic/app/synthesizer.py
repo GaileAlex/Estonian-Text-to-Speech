@@ -1,8 +1,10 @@
-"""Supertonic 3 on the CPU: the sentences of a text are synthesized in parallel and joined with pauses."""
+"""Supertonic 3 on the GPU (the CPU when CUDA is not there): a text is synthesized in chunks of whole sentences."""
 import logging
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
+import onnxruntime
+import supertonic.loader
 from supertonic import TTS
 
 from app import text
@@ -21,25 +23,66 @@ MAX_MODEL_SPEED = 1.35
 # Twice the steps for the slow speeds: at 0.7 the errors went down from 4-7% to 0-2.7%, for twice the time
 SLOW_SPEED = 0.95
 SLOW_STEPS = 16
-# between two sentences; Supertonic puts 0.3 s between its chunks
+# between two chunks; Supertonic puts 0.3 s between its own chunks too
 PAUSE_SECONDS = 0.3
+# The longest text of one call, the chunk size of Supertonic itself. The sentences of a chunk get their intonation
+# from each other: synthesized one by one, the answers of two sentences lost 0.09 of the UTMOS score (4.32 -> 4.23,
+# 2026-11-16). The model takes about 1000 frames at most: a call of 1000 chars failed
+MAX_CHUNK_CHARS = 300
+
+CUDA = 'CUDAExecutionProvider'
+CPU = 'CPUExecutionProvider'
+
+
+def chunks(sentences: list[str], limit: int = MAX_CHUNK_CHARS) -> list[str]:
+    """The sentences joined into chunks of up to the limit; a longer sentence is a chunk of its own (Supertonic
+    splits it at its commas and spaces)."""
+    result = []
+    current = ''
+    for sentence in sentences:
+        if current and len(current) + 1 + len(sentence) > limit:
+            result.append(current)
+            current = sentence
+        else:
+            current = f'{current} {sentence}' if current else sentence
+    if current:
+        result.append(current)
+    return result
+
+
+def _load(threads: int, gpu: bool) -> TTS:
+    if gpu:
+        # the CUDA and cuDNN libraries are the pip wheels of NVIDIA: not on the library path of the system
+        onnxruntime.preload_dlls()
+        # Supertonic 1.3.1 has no setting for the providers yet (a TODO in its config); ONNX Runtime falls back to
+        # the CPU by itself when CUDA does not start. The default options of CUDA were as fast as the others
+        supertonic.loader.DEFAULT_ONNX_PROVIDERS = [CUDA, CPU]
+    # the model is in the image (Dockerfile): nothing is downloaded at the start
+    return TTS(auto_download=False, intra_op_num_threads=threads)
 
 
 class Synthesizer:
 
-    def __init__(self, workers: int, threads: int, steps: int, rate: int, gain: float, normal_speed: float):
-        # the model is in the image (Dockerfile): nothing is downloaded at the start
-        self._tts = TTS(auto_download=False, intra_op_num_threads=threads)
+    def __init__(self, gpu: bool, workers: int, threads: int, steps: int, rate: int, gain: float,
+                 normal_speed: float):
+        self._tts = _load(threads, gpu)
+        self.on_gpu = self._tts.model.vector_est_ort.get_providers()[0] == CUDA
+        if gpu and not self.on_gpu:
+            log.warning('CUDA did not start: the voice is synthesized on the CPU')
+        # On the GPU the chunks go one by one: four at once took as long, with twice the memory (1.3 GB with one,
+        # 2.6 GB with four). On the CPU they run in parallel
+        self.workers = 1 if self.on_gpu else workers
+        self._pool = ThreadPoolExecutor(self.workers, thread_name_prefix='synth')
         self._styles = {name: self._tts.get_voice_style(voice_name=name) for name in STYLES}
-        self._pool = ThreadPoolExecutor(workers, thread_name_prefix='synth')
         self._steps = steps
         self._rate = rate
         self._gain = gain
         self._normal_speed = normal_speed
-        # the first runs of the ONNX sessions and of the converter (Vabamorf) are slow
-        self.wav('Kell on 8.15.', 'F5', 1.0)
-        log.info('Supertonic is ready: %d workers of %d threads, %d steps, %d Hz, gain %.2f, normal speed %.2f',
-                 workers, threads, steps, rate, gain, normal_speed)
+        # the first runs of the ONNX sessions (on the GPU also the kernels of CUDA: about 7 s without their cache)
+        # and of the converter (Vabamorf) are slow
+        self.wav('Kell on 8.15. Tere!', 'F5', 1.0)
+        log.info('Supertonic is ready on the %s: %d workers, %d threads, %d steps, %d Hz, gain %.2f, normal speed '
+                 '%.2f', 'GPU' if self.on_gpu else 'CPU', self.workers, threads, steps, rate, gain, normal_speed)
 
     def model_speed(self, speed: float) -> float:
         """The speed of CV (0.6 very slow ... 1.0 normal ... 1.4 very fast) for Supertonic."""
@@ -56,14 +99,17 @@ class Synthesizer:
         pace = self.model_speed(speed)
         steps = SLOW_STEPS if pace < SLOW_SPEED else self._steps
         voice = self._styles[style]
-        parts = list(self._pool.map(lambda sentence: self._sentence(sentence, voice, pace, steps), sentences))
         # a slower voice pauses longer
-        pause = np.zeros(int(PAUSE_SECONDS * self._normal_speed / pace * self._tts.sample_rate), dtype=np.float32)
+        pause_seconds = PAUSE_SECONDS * self._normal_speed / pace
+        parts = list(self._pool.map(lambda chunk: self._chunk(chunk, voice, pace, steps, pause_seconds),
+                                    chunks(sentences)))
+        pause = np.zeros(int(pause_seconds * self._tts.sample_rate), dtype=np.float32)
         joined = [parts[0]]
         for part in parts[1:]:
             joined += [pause, part]
         return wav_bytes(np.concatenate(joined), self._tts.sample_rate, self._rate, self._gain)
 
-    def _sentence(self, sentence: str, voice, pace: float, steps: int) -> np.ndarray:
-        samples, _ = self._tts.synthesize(sentence, voice_style=voice, lang='et', speed=pace, total_steps=steps)
+    def _chunk(self, chunk: str, voice, pace: float, steps: int, pause_seconds: float) -> np.ndarray:
+        samples, _ = self._tts.synthesize(chunk, voice_style=voice, lang='et', speed=pace, total_steps=steps,
+                                          max_chunk_length=MAX_CHUNK_CHARS, silence_duration=pause_seconds)
         return samples[0]

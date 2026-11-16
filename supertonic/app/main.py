@@ -1,4 +1,5 @@
-"""POST /api/tts {text, speakerName, speed} -> audio/wav: the API of the old Spring app in front of TartuNLP."""
+"""POST /api/tts {text, speakerName, speed} -> audio/wav: the API CV calls, the same as the old Spring app in front of
+TartuNLP had."""
 import logging
 import os
 import re
@@ -8,7 +9,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
-from prometheus_client import Histogram, make_asgi_app
+from prometheus_client import Gauge, Histogram, make_asgi_app
 from pydantic import BaseModel
 
 from app.synthesizer import Synthesizer
@@ -27,6 +28,8 @@ TRACEPARENT = re.compile('^[0-9a-f]{2}-([0-9a-f]{32})-[0-9a-f]{16}-[0-9a-f]{2}$'
 # service as they showed the Spring app
 REQUESTS = Histogram('http_server_requests_seconds', 'HTTP requests', ['application', 'method', 'uri', 'status', 'outcome'],
                      buckets=(0.25, 0.5, 1, 1.5, 2, 3, 5, 7.5, 10, 15, 20, 30, 60, 120))
+# 0 when CUDA did not start and the voice is synthesized on the CPU, several times slower
+ON_GPU = Gauge('estonian_tts_on_gpu', 'The voice is synthesized on the GPU (1) or on the CPU (0)')
 
 
 class TtsRequest(BaseModel):
@@ -42,7 +45,9 @@ synthesizer: Synthesizer | None = None
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     global synthesizer
-    synthesizer = Synthesizer(workers=int(os.getenv('TTS_WORKERS', '4')),
+    synthesizer = Synthesizer(gpu=os.getenv('TTS_GPU', 'true').lower() == 'true',
+                              # the chunks of a text synthesized at once on the CPU; on the GPU always one
+                              workers=int(os.getenv('TTS_WORKERS', '4')),
                               threads=int(os.getenv('TTS_THREADS', '3')),
                               steps=int(os.getenv('TTS_STEPS', '8')),
                               # the rate of the old worker: the same size of the answers for CV and the browsers
@@ -54,6 +59,7 @@ async def lifespan(_: FastAPI):
                               # the default speed of Supertonic, the pace the voices were chosen at; the old voices
                               # spoke 15-25% faster at 1.0
                               normal_speed=float(os.getenv('TTS_NORMAL_SPEED', '1.05')))
+    ON_GPU.set(1 if synthesizer.on_gpu else 0)
     yield
 
 
@@ -88,7 +94,7 @@ async def measure(request: Request, call_next):
 
 @app.get('/health')
 def health():
-    return {'status': 'UP'}
+    return {'status': 'UP', 'device': 'GPU' if synthesizer and synthesizer.on_gpu else 'CPU'}
 
 
 @app.post('/api/tts')
