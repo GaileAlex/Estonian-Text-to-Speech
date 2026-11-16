@@ -1,4 +1,5 @@
-"""The voices: the preset styles of Supertonic 3 and the names of the TartuNLP voices that CV still sends."""
+"""The voices: the preset styles of Supertonic 3, which CV sends since 2026-11-16, and the names of the TartuNLP
+voices it sent before (pages opened before the switch)."""
 
 STYLES = ('F1', 'F2', 'F3', 'F4', 'F5', 'M1', 'M2', 'M3', 'M4', 'M5')
 

@@ -5,10 +5,14 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     SUPERTONIC_CACHE_DIR=/opt/supertonic3 \
     NLTK_DATA=/opt/nltk_data \
     MPLCONFIGDIR=/tmp/matplotlib \
-    ORT_DISABLE_TELEMETRY=1
+    ORT_DISABLE_TELEMETRY=1 \
+    CUDA_CACHE_PATH=/var/cache/cuda
 
+# supertonic asks for onnxruntime, the CPU build: next to onnxruntime-gpu it would replace the files of the GPU
+# build, so the package goes in without its dependencies (the others are in requirements.txt)
 COPY requirements.txt /tmp/requirements.txt
-RUN pip install --no-cache-dir -r /tmp/requirements.txt
+RUN pip install --no-cache-dir -r /tmp/requirements.txt \
+    && pip install --no-cache-dir --no-deps supertonic==1.3.1
 
 # The model (Supertone/supertonic-3 at the revision pinned by the package, about 400 MB) and the sentence tokenizer
 # of NLTK that estnltk uses go into the image: the container starts without the network and always with the same
@@ -18,7 +22,10 @@ RUN pip install --no-cache-dir -r /tmp/requirements.txt
 RUN python -c "from supertonic import TTS; TTS(auto_download=True)" \
     && python -m nltk.downloader -d /opt/nltk_data punkt_tab
 
-RUN useradd --system --no-create-home app
+# CUDA_CACHE_PATH: the kernels CUDA compiles for the GPU at the first synthesis (about 50 MB, 7 s) stay in the
+# volume of the compose file; a new volume takes the owner of this folder
+RUN useradd --system --no-create-home app \
+    && mkdir -p /var/cache/cuda && chown app /var/cache/cuda
 WORKDIR /app
 COPY tts_preprocess_et ./tts_preprocess_et
 COPY app ./app

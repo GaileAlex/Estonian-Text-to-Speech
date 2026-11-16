@@ -7,7 +7,7 @@ import numpy as np
 
 from app import text
 from app.audio import KNEE, limited, wav_bytes
-from app.synthesizer import MAX_MODEL_SPEED, MIN_MODEL_SPEED, Synthesizer
+from app.synthesizer import MAX_CHUNK_CHARS, MAX_MODEL_SPEED, MIN_MODEL_SPEED, Synthesizer, chunks
 from app.voices import LEGACY_VOICES, STYLES, style_of
 
 
@@ -79,6 +79,26 @@ class AudioTest(unittest.TestCase):
         with wave.open(io.BytesIO(data)) as wav:
             self.assertEqual((1, 2, 22050, 22050), (wav.getnchannels(), wav.getsampwidth(), wav.getframerate(),
                                                     wav.getnframes()))
+
+
+class ChunksTest(unittest.TestCase):
+
+    def test_short_answer_is_one_chunk(self):
+        self.assertEqual(['Ma ei saanud aru. Palun korda veel kord.'],
+                         chunks(['Ma ei saanud aru.', 'Palun korda veel kord.']))
+
+    def test_sentences_are_never_cut(self):
+        sentences = ['a' * 120 + '.', 'b' * 120 + '.', 'c' * 120 + '.']
+        result = chunks(sentences)
+        self.assertEqual([sentences[0] + ' ' + sentences[1], sentences[2]], result)
+        self.assertTrue(all(len(chunk) <= MAX_CHUNK_CHARS for chunk in result))
+
+    def test_long_sentence_is_a_chunk_of_its_own(self):
+        long = 'x' * 400 + '.'
+        self.assertEqual(['Tere!', long, 'Head aega!'], chunks(['Tere!', long, 'Head aega!']))
+
+    def test_no_sentences_no_chunks(self):
+        self.assertEqual([], chunks([]))
 
 
 class SpeedTest(unittest.TestCase):
