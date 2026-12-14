@@ -17,3 +17,5 @@ nltk==3.10.4
 fastapi==0.162.7
 uvicorn==0.54.0
 prometheus-client==0.26.0
+# the MP3 of a listening clip (POST /api/clip): the LAME encoder in a wheel, no ffmpeg in the image
+lameenc==1.8.1

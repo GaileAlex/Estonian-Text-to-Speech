@@ -1,5 +1,5 @@
 """POST /api/tts {text, speakerName, speed} -> audio/wav: the API CV calls, the same as the old Spring app in front of
-TartuNLP had."""
+TartuNLP had; POST /api/clip {lines: [{voice, text}]} -> audio/mpeg: a listening clip of the mock exam."""
 import logging
 import os
 import re
@@ -37,6 +37,22 @@ class TtsRequest(BaseModel):
     speakerName: str | None = None
     # CV sends it as a string ("0.8"): pydantic converts it
     speed: float | None = None
+
+
+class ClipLine(BaseModel):
+    voice: str | None = None
+    text: str | None = None
+
+
+class ClipRequest(BaseModel):
+    lines: list[ClipLine] | None = None
+    # between two lines; the speakers of a dialogue take turns
+    pauseSeconds: float = 0.6
+    kbps: int = 48
+
+
+# a clip of the exam is up to 3.5 minutes: about 60 lines
+MAX_CLIP_LINES = 80
 
 
 synthesizer: Synthesizer | None = None
@@ -126,3 +142,30 @@ def tts(body: TtsRequest, request: Request):
     log.info('[%s] Synthesized a text of %d chars with the speaker %s (%s, speed %.2f) in %.0f ms', trace_id,
              len(body.text), body.speakerName, style, speed, millis)
     return Response(wav, media_type='audio/wav')
+
+
+@app.post('/api/clip')
+def clip(body: ClipRequest, request: Request):
+    """The lines of a recording read by their voices as one MP3 file; the length in seconds is in X-Seconds."""
+    if not body.lines or len(body.lines) > MAX_CLIP_LINES:
+        return problem(400, 'Bad Request', f'lines must have 1 to {MAX_CLIP_LINES} lines', request)
+    if not 0 <= body.pauseSeconds <= 5 or not 16 <= body.kbps <= 128:
+        return problem(400, 'Bad Request', 'pauseSeconds or kbps is out of range', request)
+    lines = []
+    for line in body.lines:
+        style = style_of(line.voice) if line.voice and line.voice.strip() else None
+        if style is None or not line.text or not line.text.strip() or len(line.text) > MAX_TEXT_CHARS:
+            return problem(400, 'Bad Request', 'every line needs a known voice and a text', request)
+        lines.append((style, line.text))
+    started = time.perf_counter()
+    try:
+        result = synthesizer.clip(lines, body.pauseSeconds, body.kbps)
+    except Exception:
+        log.exception('The synthesis of a clip of %d lines failed', len(lines))
+        return problem(500, 'Internal Server Error', 'Synthesis failed', request)
+    if result is None:
+        return problem(400, 'Bad Request', 'the lines have nothing to say', request)
+    mp3, seconds = result
+    log.info('Synthesized a clip of %d lines, %.1f s, in %.0f ms', len(lines), seconds,
+             (time.perf_counter() - started) * 1000)
+    return Response(mp3, media_type='audio/mpeg', headers={'X-Seconds': f'{seconds:.1f}'})

@@ -3,6 +3,7 @@ import io
 import wave
 from math import gcd
 
+import lameenc
 import numpy as np
 from scipy.signal import resample_poly
 
@@ -36,3 +37,19 @@ def limited(samples: np.ndarray) -> np.ndarray:
     result = samples.copy()
     result[over] = np.sign(samples[over]) * bent
     return result
+
+
+def pcm_of_wav(data: bytes) -> tuple[np.ndarray, int]:
+    """The 16-bit mono samples and the rate of a WAV file made by wav_bytes."""
+    with wave.open(io.BytesIO(data), 'rb') as wav:
+        return np.frombuffer(wav.readframes(wav.getnframes()), dtype='<i2'), wav.getframerate()
+
+
+def mp3_bytes(pcm: np.ndarray, rate: int, kbps: int) -> bytes:
+    """An MP3 file of 16-bit mono samples."""
+    encoder = lameenc.Encoder()
+    encoder.set_bit_rate(kbps)
+    encoder.set_in_sample_rate(rate)
+    encoder.set_channels(1)
+    encoder.set_quality(2)
+    return bytes(encoder.encode(pcm.astype('<i2').tobytes()) + encoder.flush())

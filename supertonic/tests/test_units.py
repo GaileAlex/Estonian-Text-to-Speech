@@ -6,7 +6,7 @@ import wave
 import numpy as np
 
 from app import text
-from app.audio import KNEE, limited, wav_bytes
+from app.audio import KNEE, limited, mp3_bytes, pcm_of_wav, wav_bytes
 from app.synthesizer import MAX_CHUNK_CHARS, MAX_MODEL_SPEED, MIN_MODEL_SPEED, Synthesizer, chunks
 from app.voices import LEGACY_VOICES, STYLES, style_of
 
@@ -118,6 +118,23 @@ class SpeedTest(unittest.TestCase):
     def test_limits_of_supertonic(self):
         self.assertEqual(MIN_MODEL_SPEED, self.synthesizer.model_speed(0.6))
         self.assertEqual(MAX_MODEL_SPEED, self.synthesizer.model_speed(3.0))
+
+
+class Mp3Test(unittest.TestCase):
+
+    def test_wav_comes_back_as_samples(self):
+        samples = np.sin(np.linspace(0, 200, 22050)).astype(np.float32) * 0.5
+        pcm, rate = pcm_of_wav(wav_bytes(samples, 22050, 22050, 1.0))
+        self.assertEqual(22050, rate)
+        self.assertEqual(22050, len(pcm))
+
+    def test_mp3_is_much_smaller_than_the_samples(self):
+        pcm = (np.sin(np.linspace(0, 2000, 22050 * 2)) * 8000).astype('<i2')
+        mp3 = mp3_bytes(pcm, 22050, 48)
+        self.assertGreater(len(mp3), 1000)
+        self.assertLess(len(mp3), len(pcm) * 2 // 4)
+        # an MP3 frame header or an ID3 tag
+        self.assertTrue(mp3[:2] == b'\xff\xfb' or mp3[:3] == b'ID3' or mp3[0] == 0xff)
 
 
 if __name__ == '__main__':
