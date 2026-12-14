@@ -89,6 +89,19 @@ The answer is a WAV file (`audio/wav`). The errors are `application/problem+json
 400 for a blank text or speaker, an unknown speaker, a speed that is not a number or a text with nothing to say;
 500 when the synthesis fails.
 
+### `POST /api/clip`
+
+A listening clip of the mock exam of CV: the lines read by their voices one after the other with a pause between them,
+one MP3 file (mono, `kbps` 48 by default, the rate of `TTS_SAMPLE_RATE`).
+
+| Field          | Type   | Required | Description                                                   |
+|----------------|--------|----------|---------------------------------------------------------------|
+| `lines`        | array  | yes      | 1 to 80 objects `{voice, text}`, a voice as in `/api/tts`     |
+| `pauseSeconds` | number | no       | between two lines, 0 to 5, `0.6` by default                   |
+| `kbps`         | number | no       | 16 to 128, `48` by default                                    |
+
+The answer is `audio/mpeg`; its length in seconds is in the header `X-Seconds`. The errors are as of `/api/tts`.
+
 ### Voices
 
 The styles of Supertonic: `F1`…`F5` (women), `M1`…`M5` (men); CV gives them names in its settings. The names of the

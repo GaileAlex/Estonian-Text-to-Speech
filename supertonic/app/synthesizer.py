@@ -8,7 +8,7 @@ import supertonic.loader
 from supertonic import TTS
 
 from app import text
-from app.audio import wav_bytes
+from app.audio import mp3_bytes, pcm_of_wav, wav_bytes
 from app.voices import STYLES
 
 log = logging.getLogger(__name__)
@@ -113,3 +113,22 @@ class Synthesizer:
         samples, _ = self._tts.synthesize(chunk, voice_style=voice, lang='et', speed=pace, total_steps=steps,
                                           max_chunk_length=MAX_CHUNK_CHARS, silence_duration=pause_seconds)
         return samples[0]
+
+    def clip(self, lines: list[tuple[str, str]], pause_seconds: float, kbps: int) -> tuple[bytes, float] | None:
+        """The lines (voice style, text) read one after the other with a pause between them: an MP3 file and its
+        length in seconds; None when no line has anything to say."""
+        parts = []
+        rate = self._rate
+        for style, line in lines:
+            wav = self.wav(line, style, 1.0)
+            if wav is not None:
+                pcm, rate = pcm_of_wav(wav)
+                parts.append(pcm)
+        if not parts:
+            return None
+        pause = np.zeros(int(pause_seconds * rate), dtype='<i2')
+        joined = [parts[0]]
+        for part in parts[1:]:
+            joined += [pause, part]
+        pcm = np.concatenate(joined)
+        return mp3_bytes(pcm, rate, kbps), len(pcm) / rate
