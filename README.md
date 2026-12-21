@@ -21,7 +21,9 @@ CV (cv-app) ── POST /api/tts ──▶ supertonic: sentences ─▶ numbers 
    worker. Characters Supertonic does not know become spaces.
 3. The sentences are joined into chunks of up to 300 characters, the chunk size of Supertonic itself, and each chunk
    is synthesized in one call: the sentences of a chunk get their intonation from each other. Synthesized one by
-   one, as before 2026-11-16, the answers of two sentences sounded worse (UTMOS 4.23 instead of 4.32).
+   one, as before 2026-11-16, the answers of two sentences sounded worse (UTMOS 4.23 instead of 4.32). The texts
+   take turns on the GPU chunk by chunk: a chat answer waits for one chunk of a long listening text or clip, not
+   for all of them.
 4. The chunks are joined with pauses; the audio gets the gain `TTS_GAIN` and is resampled to 22 050 Hz, 16-bit
    mono: the format and the size of the old answers.
 
@@ -65,9 +67,12 @@ is 0.
 
 ```bash
 docker build -t estonian-tts-supertonic supertonic
-docker run --rm --network none -v "$PWD/supertonic/tests:/app/tests:ro" estonian-tts-supertonic \
-       python -m unittest discover -s tests
+MSYS_NO_PATHCONV=1 docker run --rm --network none -v "$PWD/supertonic/tests:/app/tests:ro" \
+       estonian-tts-supertonic python -m unittest discover -s tests
 ```
+
+`MSYS_NO_PATHCONV=1` is for Git Bash on Windows, which otherwise rewrites `/app/tests` into a Windows path and leaves
+a folder `tests;C` behind; other shells ignore it.
 
 ## API
 
@@ -96,11 +101,12 @@ one MP3 file (mono, `kbps` 48 by default, the rate of `TTS_SAMPLE_RATE`).
 
 | Field          | Type   | Required | Description                                                   |
 |----------------|--------|----------|---------------------------------------------------------------|
-| `lines`        | array  | yes      | 1 to 80 objects `{voice, text}`, a voice as in `/api/tts`     |
+| `lines`        | array  | yes      | 1 to 80 objects `{voice, text}`, a voice as in `/api/tts`; a text of at most 5 000 chars, 20 000 chars in all |
 | `pauseSeconds` | number | no       | between two lines, 0 to 5, `0.6` by default                   |
 | `kbps`         | number | no       | 16 to 128, `48` by default                                    |
 
-The answer is `audio/mpeg`; its length in seconds is in the header `X-Seconds`. The errors are as of `/api/tts`.
+The answer is `audio/mpeg`; its length in seconds is in the header `X-Seconds`. The errors are as of `/api/tts`,
+and 413 for a line or a clip above its size (CV sends lines of up to 1 300 chars and clips of up to 1 700).
 
 ### Voices
 

@@ -1,5 +1,6 @@
 """Supertonic 3 on the GPU (the CPU when CUDA is not there): a text is synthesized in chunks of whole sentences."""
 import logging
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -101,13 +102,28 @@ class Synthesizer:
         voice = self._styles[style]
         # a slower voice pauses longer
         pause_seconds = PAUSE_SECONDS * self._normal_speed / pace
-        parts = list(self._pool.map(lambda chunk: self._chunk(chunk, voice, pace, steps, pause_seconds),
-                                    chunks(sentences)))
+        parts = self._in_turns(lambda chunk: self._chunk(chunk, voice, pace, steps, pause_seconds),
+                               chunks(sentences))
         pause = np.zeros(int(pause_seconds * self._tts.sample_rate), dtype=np.float32)
         joined = [parts[0]]
         for part in parts[1:]:
             joined += [pause, part]
         return wav_bytes(np.concatenate(joined), self._tts.sample_rate, self._rate, self._gain)
+
+    def _in_turns(self, job, items: list) -> list:
+        """The results of the job for the items, in their order. A text keeps only as many chunks in the pool as the
+        pool has workers (one on the GPU) and hands in the next chunk when one is done, so the texts take turns: a
+        chat answer that comes meanwhile gets the worker after the chunk being synthesized. With all the chunks handed
+        in at once it waited for the whole text before it: 67 chunks of a listening text of 20 000 chars, 20 s and
+        more instead of 0.3 s."""
+        waiting = deque()
+        results = []
+        for item in items:
+            if len(waiting) == self.workers:
+                results.append(waiting.popleft().result())
+            waiting.append(self._pool.submit(job, item))
+        results += [future.result() for future in waiting]
+        return results
 
     def _chunk(self, chunk: str, voice, pace: float, steps: int, pause_seconds: float) -> np.ndarray:
         samples, _ = self._tts.synthesize(chunk, voice_style=voice, lang='et', speed=pace, total_steps=steps,
