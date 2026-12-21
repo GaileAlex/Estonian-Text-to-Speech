@@ -1,13 +1,17 @@
 """Unit tests, run in the image: see README "Tests"."""
 import io
+import threading
 import unittest
 import wave
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+from unittest import mock
 
 import numpy as np
 
-from app import text
+from app import main, text
 from app.audio import KNEE, limited, mp3_bytes, pcm_of_wav, wav_bytes
-from app.synthesizer import MAX_CHUNK_CHARS, MAX_MODEL_SPEED, MIN_MODEL_SPEED, Synthesizer, chunks
+from app.synthesizer import MAX_CHUNK_CHARS, MAX_MODEL_SPEED, MIN_MODEL_SPEED, PAUSE_SECONDS, Synthesizer, chunks
 from app.voices import LEGACY_VOICES, STYLES, style_of
 
 
@@ -135,6 +139,131 @@ class Mp3Test(unittest.TestCase):
         self.assertLess(len(mp3), len(pcm) * 2 // 4)
         # an MP3 frame header or an ID3 tag
         self.assertTrue(mp3[:2] == b'\xff\xfb' or mp3[:3] == b'ID3' or mp3[0] == 0xff)
+
+
+class FakeTts:
+    """Supertonic without the model: a chunk becomes 100 samples of its number, the calls are written down and the
+    first one waits until the test lets it go."""
+    sample_rate = 22050
+
+    def __init__(self):
+        self.calls = []
+        self.started = threading.Event()
+        self.go = threading.Event()
+
+    def synthesize(self, chunk, **_):
+        self.calls.append(chunk)
+        if len(self.calls) == 1:
+            self.started.set()
+            self.go.wait(10)
+        return [np.full(100, len(self.calls) / 10, dtype=np.float32)], None
+
+
+class CountingPool(ThreadPoolExecutor):
+    """Tells the test that a chunk is handed in."""
+
+    def __init__(self):
+        super().__init__(1)
+        self.handed_in = threading.Semaphore(0)
+
+    def submit(self, *args, **kwargs):
+        future = super().submit(*args, **kwargs)
+        self.handed_in.release()
+        return future
+
+
+class TurnsTest(unittest.TestCase):
+    """One worker, as on the GPU: the texts take turns chunk by chunk."""
+
+    LONG = ['a' * 200 + '.', 'b' * 200 + '.', 'c' * 200 + '.']
+
+    def setUp(self):
+        self.tts = FakeTts()
+        self.synthesizer = Synthesizer.__new__(Synthesizer)
+        self.synthesizer._tts = self.tts
+        self.synthesizer.workers = 1
+        self.synthesizer._pool = CountingPool()
+        self.synthesizer._styles = {'F5': 'the style F5'}
+        self.synthesizer._steps = 8
+        self.synthesizer._rate = 22050
+        self.synthesizer._gain = 1.0
+        self.synthesizer._normal_speed = 1.05
+        self.addCleanup(self.synthesizer._pool.shutdown)
+        # the sentences as they are given, without estnltk
+        patcher = mock.patch.object(text, 'sentences', lambda source, _: source.split('|'))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_short_text_is_synthesized_between_the_chunks_of_a_long_one(self):
+        results = {}
+        long = threading.Thread(target=lambda: results.update(long=self.synthesizer.wav('|'.join(self.LONG), 'F5', 1.0)))
+        short = threading.Thread(target=lambda: results.update(short=self.synthesizer.wav('Tere!', 'F5', 1.0)))
+        long.start()
+        self.assertTrue(self.tts.started.wait(10))
+        short.start()
+        # the first chunk of the long text and the short text are handed in; the first chunk is still on the worker
+        self.assertTrue(self.synthesizer._pool.handed_in.acquire(timeout=10))
+        self.assertTrue(self.synthesizer._pool.handed_in.acquire(timeout=10))
+        self.tts.go.set()
+        long.join(10)
+        short.join(10)
+        self.assertEqual([self.LONG[0], 'Tere!', self.LONG[1], self.LONG[2]], self.tts.calls)
+        self.assertIsNotNone(results['long'])
+        self.assertIsNotNone(results['short'])
+
+    def test_chunks_are_joined_in_their_order_with_pauses(self):
+        self.tts.go.set()
+        wav = self.synthesizer.wav('|'.join(self.LONG), 'F5', 1.0)
+        self.assertEqual(self.LONG, self.tts.calls)
+        pause = np.zeros(int(PAUSE_SECONDS * 22050), dtype=np.float32)
+        expected = np.concatenate([np.full(100, 0.1, dtype=np.float32), pause, np.full(100, 0.2, dtype=np.float32),
+                                   pause, np.full(100, 0.3, dtype=np.float32)])
+        self.assertEqual(wav_bytes(expected, 22050, 22050, 1.0), wav)
+
+    def test_more_workers_synthesize_at_once_and_keep_the_order(self):
+        self.synthesizer.workers = 2
+        self.assertEqual([2, 4, 6, 8, 10], self.synthesizer._in_turns(lambda n: n * 2, [1, 2, 3, 4, 5]))
+        self.assertEqual([], self.synthesizer._in_turns(lambda n: n * 2, []))
+
+    def test_failure_of_a_chunk_is_the_failure_of_the_text(self):
+        def fail(_):
+            raise ValueError('a chunk')
+        with self.assertRaises(ValueError):
+            self.synthesizer._in_turns(fail, [1, 2, 3])
+
+
+class ClipLimitsTest(unittest.TestCase):
+    """POST /api/clip refuses the sizes CV never sends, before any synthesis."""
+
+    REQUEST = SimpleNamespace(url=SimpleNamespace(path='/api/clip'))
+
+    def setUp(self):
+        self.clips = []
+        fake = SimpleNamespace(clip=lambda lines, pause, kbps: self.clips.append(lines) or (b'mp3', 1.0))
+        patcher = mock.patch.object(main, 'synthesizer', fake)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def clip(self, *texts):
+        return main.clip(main.ClipRequest(lines=[main.ClipLine(voice='F1', text=line) for line in texts]),
+                         self.REQUEST)
+
+    def test_longest_line_and_clip_are_taken(self):
+        self.assertEqual(200, self.clip('a' * main.MAX_CLIP_LINE_CHARS).status_code)
+        self.assertEqual(200, self.clip(*['a' * main.MAX_CLIP_LINE_CHARS] * 4).status_code)
+        self.assertEqual(2, len(self.clips))
+
+    def test_line_above_its_size(self):
+        response = self.clip('Tere!', 'a' * (main.MAX_CLIP_LINE_CHARS + 1))
+        self.assertEqual(413, response.status_code)
+        self.assertIn(b'a line is longer than 5000 chars', response.body)
+        self.assertEqual([], self.clips)
+
+    def test_clip_above_its_size(self):
+        response = self.clip(*['a' * main.MAX_CLIP_LINE_CHARS] * 4, 'b')
+        self.assertEqual(413, response.status_code)
+        self.assertIn(b'the lines together are longer than 20000 chars', response.body)
+        self.assertEqual([], self.clips)
 
 
 if __name__ == '__main__':

@@ -53,6 +53,11 @@ class ClipRequest(BaseModel):
 
 # a clip of the exam is up to 3.5 minutes: about 60 lines
 MAX_CLIP_LINES = 80
+# The longest line CV sends has 1 290 chars and the longest clip 1 715 chars in 17 lines (the papers of its resources
+# and the pool of its mock exam, 2026-12-21): the caps are 4 and 12 times that. Without them 80 lines of 20 000 chars
+# were 1.6 million chars, their samples joined in the memory of a container limited to 3 GB
+MAX_CLIP_LINE_CHARS = 5_000
+MAX_CLIP_CHARS = 20_000
 
 
 synthesizer: Synthesizer | None = None
@@ -154,9 +159,14 @@ def clip(body: ClipRequest, request: Request):
     lines = []
     for line in body.lines:
         style = style_of(line.voice) if line.voice and line.voice.strip() else None
-        if style is None or not line.text or not line.text.strip() or len(line.text) > MAX_TEXT_CHARS:
+        if style is None or not line.text or not line.text.strip():
             return problem(400, 'Bad Request', 'every line needs a known voice and a text', request)
+        if len(line.text) > MAX_CLIP_LINE_CHARS:
+            return problem(413, 'Content Too Large', f'a line is longer than {MAX_CLIP_LINE_CHARS} chars', request)
         lines.append((style, line.text))
+    if sum(len(text) for _, text in lines) > MAX_CLIP_CHARS:
+        return problem(413, 'Content Too Large', f'the lines together are longer than {MAX_CLIP_CHARS} chars',
+                       request)
     started = time.perf_counter()
     try:
         result = synthesizer.clip(lines, body.pauseSeconds, body.kbps)
