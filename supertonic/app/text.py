@@ -14,7 +14,7 @@ from tts_preprocess_et.convert import convert_sentence
 log = logging.getLogger(__name__)
 
 # as the TartuNLP worker did before splitting the sentences: the tokenizers know the plain quotation mark best
-_QUOTES = re.compile('[«»“„”]')
+QUOTES = re.compile('[«»“„”]')
 
 # as the TartuNLP worker did before the conversion: the converter takes an apostrophe for a part of a word and
 # brackets for a part of a number
@@ -27,7 +27,7 @@ _BEFORE = (
 _MARKUP = re.compile('(\\d)?\\s*[*_#]+\\s*(\\d)?')
 
 
-def _without_markup(sentence: str) -> str:
+def without_markup(sentence: str) -> str:
     return _MARKUP.sub(lambda m: m.group(0) if m.group(1) and m.group(2)
                        else f'{m.group(1) or ""} {m.group(2) or ""}', sentence)
 
@@ -52,7 +52,7 @@ def sentences(text: str, unsupported: Callable[[str], list[str]]) -> list[str]:
         refuses a text with any of them
     """
     result = []
-    for sentence in split(_QUOTES.sub('"', text)):
+    for sentence in split(QUOTES.sub('"', text)):
         spoken = speakable(sentence, unsupported)
         if any(char.isalnum() for char in spoken):
             result.append(spoken)
@@ -69,12 +69,17 @@ def split(text: str) -> list[str]:
 def speakable(sentence: str, unsupported: Callable[[str], list[str]]) -> str:
     for regex, replacement in _BEFORE:
         sentence = regex.sub(replacement, sentence)
-    sentence = _without_markup(sentence)
+    sentence = without_markup(sentence)
     try:
         sentence = convert_sentence(sentence)
     except Exception:
         # the worker went on in the same way: the sentence is read with its digits
         log.warning('The converter failed on a sentence of %d chars, it stays as it is', len(sentence), exc_info=True)
+    return finished(sentence, unsupported)
+
+
+def finished(sentence: str, unsupported: Callable[[str], list[str]]) -> str:
+    """The sentence in words without the signs and the characters Supertonic does not read."""
     for regex, replacement in _AFTER:
         sentence = regex.sub(replacement, sentence)
     for char in unsupported(sentence):

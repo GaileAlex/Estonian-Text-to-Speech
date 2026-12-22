@@ -9,7 +9,7 @@ from unittest import mock
 
 import numpy as np
 
-from app import main, text
+from app import finnish, main, text
 from app.audio import KNEE, limited, mp3_bytes, pcm_of_wav, wav_bytes
 from app.synthesizer import MAX_CHUNK_CHARS, MAX_MODEL_SPEED, MIN_MODEL_SPEED, PAUSE_SECONDS, Synthesizer, chunks
 from app.voices import LEGACY_VOICES, STYLES, style_of
@@ -64,6 +64,124 @@ class TextTest(unittest.TestCase):
 
     def test_unsupported_characters_become_spaces(self):
         self.assertEqual('Tere ja head aega.', text.speakable('Tere ☺ ja head aega.', lambda s: ['☺']))
+
+
+class FinnishNumbersTest(unittest.TestCase):
+
+    def test_cardinals(self):
+        for number, words in {
+            0: 'nolla', 1: 'yksi', 10: 'kymmenen', 11: 'yksitoista', 19: 'yhdeksäntoista', 20: 'kaksikymmentä',
+            21: 'kaksikymmentäyksi', 100: 'sata', 101: 'satayksi', 256: 'kaksisataaviisikymmentäkuusi', 1000: 'tuhat',
+            1995: 'tuhat yhdeksänsataayhdeksänkymmentäviisi', 2026: 'kaksituhatta kaksikymmentäkuusi',
+            1_000_000: 'miljoona', 2_500_000: 'kaksi miljoonaa viisisataatuhatta',
+        }.items():
+            self.assertEqual(words, finnish.cardinal(number))
+
+    def test_every_part_of_a_number_is_inflected(self):
+        self.assertEqual('kahdessakymmenessäviidessä', finnish.cardinal(25, finnish.INE))
+        self.assertEqual('kahdestatoista', finnish.cardinal(12, finnish.ELA))
+        self.assertEqual('kolmeensataan', finnish.cardinal(300, finnish.ILL))
+        self.assertEqual('kahdentuhannen', finnish.cardinal(2000, finnish.GEN))
+        self.assertEqual('seitsemällä', finnish.cardinal(7, finnish.ADE))
+
+    def test_ordinals(self):
+        for number, words in {
+            1: 'ensimmäinen', 2: 'toinen', 3: 'kolmas', 10: 'kymmenes', 11: 'yhdestoista', 12: 'kahdestoista',
+            20: 'kahdeskymmenes', 24: 'kahdeskymmenesneljäs', 31: 'kolmaskymmenesensimmäinen', 100: 'sadas',
+        }.items():
+            self.assertEqual(words, finnish.ordinal(number))
+        self.assertEqual('kahdettatoista', finnish.ordinal(12, finnish.PART))
+        self.assertEqual('viidennessä', finnish.ordinal(5, finnish.INE))
+
+
+class FinnishTextTest(unittest.TestCase):
+
+    def assertWords(self, expected, source):
+        self.assertEqual(expected, finnish.sentences(source, nothing_unsupported))
+
+    def test_number_takes_the_case_of_its_word(self):
+        self.assertWords(['Minulla on viisi taloa.'], 'Minulla on 5 taloa.')
+        self.assertWords(['Asuin viidessä talossa.'], 'Asuin 5 talossa.')
+        self.assertWords(['Tulen kahden viikon päästä.'], 'Tulen 2 viikon päästä.')
+        self.assertWords(['Bussi tulee kymmeneen minuuttiin.'], 'Bussi tulee 10 minuuttiin.')
+        # a partitive that ends as an elative
+        self.assertWords(['Tapasin kolme suomalaista.'], 'Tapasin 3 suomalaista.')
+        self.assertWords(['Ostan yhden kirjan.'], 'Ostan 1 kirjan.')
+
+    def test_verb_and_year_leave_the_number_alone(self):
+        self.assertWords(['Vastaus on viisi ja se on oikein.'], 'Vastaus on 5 ja se on oikein.')
+        self.assertWords(['Synnyin vuonna tuhat yhdeksänsataayhdeksänkymmentäviisi talossa.'],
+                         'Synnyin vuonna 1995 talossa.')
+
+    def test_times(self):
+        self.assertWords(['Juna lähtee kello kahdeksan viisitoista.'], 'Juna lähtee klo 8.15.')
+        self.assertWords(['Tule kello seitsemän.'], 'Tule klo 7.00.')
+        self.assertWords(['Kello kahdeksan nolla viisi.'], 'Kello 8:05.')
+        self.assertWords(['Kauppa on auki kello yhdeksästä seitsemääntoista.'], 'Kauppa on auki klo 9–17.')
+
+    def test_dates(self):
+        self.assertWords(['Joulu on kahdeskymmenesneljäs joulukuuta.'], 'Joulu on 24. joulukuuta.')
+        self.assertWords(['Tapaamme ensimmäinen kolmatta kaksituhatta kaksikymmentäseitsemän.'],
+                         'Tapaamme 1.3.2027.')
+        self.assertWords(['Tulen kahdeskymmenesneljäs kahdettatoista.', 'Hyvä!'], 'Tulen 24.12. Hyvä!')
+        self.assertWords(['Loma on ensimmäisestä kolmanteen toukokuuta.'], 'Loma on 1.–3. toukokuuta.')
+
+    def test_ordinal_agrees(self):
+        self.assertWords(['Asun viidennessä kerroksessa.'], 'Asun 5. kerroksessa.')
+        self.assertWords(['Olen täällä toista kertaa.'], 'Olen täällä 2. kertaa.')
+
+    def test_money_percents_and_units(self):
+        self.assertWords(['Kahvi maksaa kolme euroa viisikymmentä senttiä.'], 'Kahvi maksaa 3,50 €.')
+        self.assertWords(['Se maksaa kaksituhatta euroa.'], 'Se maksaa 2\N{NO-BREAK SPACE}000 €.')
+        self.assertWords(['Alennus on kaksikymmentä prosenttia.'], 'Alennus on 20 %.')
+        self.assertWords(['Kahdenkymmenen prosentin alennus.'], '20 %:n alennus.')
+        self.assertWords(['Ulkona on miinus viisi astetta.'], 'Ulkona on -5 °C.')
+        self.assertWords(['Matka on kolme pilkku viisi kilometriä.'], 'Matka on 3,5 km.')
+        self.assertWords(['Matka on kolmesta viiteen kilometriä.'], 'Matka on 3–5 km.')
+
+    def test_endings_and_compounds(self):
+        self.assertWords(['Hän on kaksikymmentävuotias.'], 'Hän on 20-vuotias.')
+        self.assertWords(['Nähdään viideltä.'], 'Nähdään 5:ltä.')
+
+    def test_abbreviations_end_no_sentence(self):
+        self.assertWords(['Syön hedelmiä, esimerkiksi omenoita.'], 'Syön hedelmiä, esim. omenoita.')
+        self.assertWords(['Siellä oli noin sata ihmistä.'], 'Siellä oli n. 100 ihmistä.')
+
+    def test_telephone_is_read_digit_by_digit(self):
+        self.assertWords(['Soita nolla neljä nolla yksi kaksi kolme neljä viisi kuusi seitsemän.'],
+                         'Soita 040 123 4567.')
+
+    def test_sentences_are_split_and_signs_left_out(self):
+        self.assertWords(['Hei!', 'Mitä kuuluu?', 'Hyvää.'], 'Hei! Mitä kuuluu?\n**Hyvää**. ***')
+        self.assertWords(['Minä, kuten aina, juon kahvia.'], 'Minä (kuten aina) juon *kahvia*.')
+
+
+class LanguageTest(unittest.TestCase):
+    """The language of a request picks the text in words and the language of Supertonic."""
+
+    REQUEST = SimpleNamespace(url=SimpleNamespace(path='/api/tts'), headers={})
+
+    def setUp(self):
+        self.calls = []
+        fake = SimpleNamespace(wav=lambda *call: self.calls.append(call) or b'wav')
+        patcher = mock.patch.object(main, 'synthesizer', fake)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def tts(self, language):
+        return main.tts(main.TtsRequest(text='Hei!', speakerName='F5', language=language), self.REQUEST)
+
+    def test_estonian_without_a_language(self):
+        self.assertEqual(200, self.tts(None).status_code)
+        self.assertEqual([('Hei!', 'F5', 1.0, 'et')], self.calls)
+
+    def test_finnish(self):
+        self.assertEqual(200, self.tts('fi').status_code)
+        self.assertEqual([('Hei!', 'F5', 1.0, 'fi')], self.calls)
+
+    def test_unknown_language(self):
+        self.assertEqual(400, self.tts('lv').status_code)
+        self.assertEqual([], self.calls)
 
 
 class AudioTest(unittest.TestCase):

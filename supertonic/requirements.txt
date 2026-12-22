@@ -14,6 +14,8 @@ numpy==2.4.6
 scipy==1.17.1
 estnltk==1.7.5
 nltk==3.10.4
+# the cases of the Finnish words (app/finnish.py): the Python side of Voikko, its library is in the Dockerfile
+libvoikko==4.3
 fastapi==0.162.7
 uvicorn==0.54.0
 prometheus-client==0.26.0

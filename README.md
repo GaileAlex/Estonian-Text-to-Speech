@@ -1,6 +1,6 @@
 # Estonian Text-to-Speech
 
-Estonian speech synthesis for [gaile.ee](https://gaile.ee/): [Supertonic 3](https://huggingface.co/Supertone/supertonic-3)
+Estonian and Finnish speech synthesis for [gaile.ee](https://gaile.ee/): [Supertonic 3](https://huggingface.co/Supertone/supertonic-3)
 on the GPU behind a small FastAPI service (`supertonic/`). The CV application calls it at
 `http://estonian-tts-supertonic-1:8380/api/tts` over the shared Docker network `kokoro-net`.
 
@@ -18,7 +18,8 @@ CV (cv-app) ── POST /api/tts ──▶ supertonic: sentences ─▶ numbers 
 2. Numbers, dates, times, symbols and abbreviations become words in the right case ("kell 8.15" → "kell kaheksa
    viisteist", "1.–3. mail" → "esimesel kuni kolmandal mail"): the converter of TartuNLP,
    `supertonic/tts_preprocess_et` (MIT, a vendored copy with one change for estnltk 1.7), the front end of the old
-   worker. Characters Supertonic does not know become spaces.
+   worker. A Finnish text gets the same from `app/finnish.py`: a number takes the case of the word after it
+   ("5 talossa" → "viidessä talossa"), found by Voikko. Characters Supertonic does not know become spaces.
 3. The sentences are joined into chunks of up to 300 characters, the chunk size of Supertonic itself, and each chunk
    is synthesized in one call: the sentences of a chunk get their intonation from each other. Synthesized one by
    one, as before 2026-11-16, the answers of two sentences sounded worse (UTMOS 4.23 instead of 4.32). The texts
@@ -34,6 +35,8 @@ CV (cv-app) ── POST /api/tts ──▶ supertonic: sentences ─▶ numbers 
   weights under the BigScience OpenRAIL-M license (commercial use allowed, with use restrictions; it asks to disclose
   that the speech is synthesized: CV says it in the footer of its chat pages), code MIT
 - **estnltk** 1.7 (Vabamorf morphology for the number converter, sentence tokenizer)
+- **Voikko** (`libvoikko`, the dictionary `voikko-fi` of Debian): the cases of the Finnish words; the sentences of a
+  Finnish text are split by NLTK
 - **Prometheus client**: the requests as `http_server_requests_seconds`, like the Micrometer metric of the Spring apps
 - **Docker Compose** with the NVIDIA runtime
 
@@ -80,9 +83,10 @@ a folder `tests;C` behind; other shells ignore it.
 
 | Field         | Type             | Required | Description                                                       |
 |---------------|------------------|----------|-------------------------------------------------------------------|
-| `text`        | string           | yes      | Estonian text, at most 20 000 chars                               |
+| `text`        | string           | yes      | the text, at most 20 000 chars                                    |
 | `speakerName` | string           | yes      | a voice below, in any case                                        |
 | `speed`       | number or string | no       | tempo of CV: `0.6` very slow … `1.0` normal … `1.4` very fast     |
+| `language`    | string           | no       | `et` (without it) or `fi`                                         |
 
 ```bash
 curl -o tere.wav -H "Content-Type: application/json" \
@@ -91,7 +95,7 @@ curl -o tere.wav -H "Content-Type: application/json" \
 ```
 
 The answer is a WAV file (`audio/wav`). The errors are `application/problem+json` with the reason in `detail`:
-400 for a blank text or speaker, an unknown speaker, a speed that is not a number or a text with nothing to say;
+400 for a blank text or speaker, an unknown speaker or language, a speed that is not a number or a text with nothing to say;
 500 when the synthesis fails.
 
 ### `POST /api/clip`
@@ -116,6 +120,11 @@ old TartuNLP voices are still accepted, for the pages opened before the switch, 
 | Old name | kylli | mari | liivika | vesta | albert | meelis | kalev | indrek | peeter | tambet |
 |----------|-------|------|---------|-------|--------|--------|-------|--------|--------|--------|
 | Style    | F5    | F1   | F3      | F4    | M2     | M1     | M5    | M4     | M3     | M2     |
+
+### Finnish
+
+Checked on 2026-12-22: 8 everyday sentences by F3, F5, M2 and M4 heard back by Whisper large-v3, one wrong word of 200;
+22 sentences with numbers, dates, times and prices in F5 came back with the right values.
 
 ### Speed
 

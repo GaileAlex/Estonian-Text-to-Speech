@@ -1,4 +1,4 @@
-"""POST /api/tts {text, speakerName, speed} -> audio/wav: the API CV calls, the same as the old Spring app in front of
+"""POST /api/tts {text, speakerName, speed, language} -> audio/wav: the API CV calls, the same as the old Spring app in front of
 TartuNLP had; POST /api/clip {lines: [{voice, text}]} -> audio/mpeg: a listening clip of the mock exam."""
 import logging
 import os
@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse, Response
 from prometheus_client import Gauge, Histogram, make_asgi_app
 from pydantic import BaseModel
 
-from app.synthesizer import Synthesizer
+from app.synthesizer import DEFAULT_LANGUAGE, TEXTS, Synthesizer
 from app.voices import style_of
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)-5s [%(threadName)s] %(name)s : %(message)s')
@@ -37,6 +37,8 @@ class TtsRequest(BaseModel):
     speakerName: str | None = None
     # CV sends it as a string ("0.8"): pydantic converts it
     speed: float | None = None
+    # et or fi, Estonian without it
+    language: str | None = None
 
 
 class ClipLine(BaseModel):
@@ -129,13 +131,16 @@ def tts(body: TtsRequest, request: Request):
     style = style_of(body.speakerName)
     if style is None:
         return problem(400, 'Bad Request', f"Unknown speaker '{body.speakerName}'", request)
+    language = body.language or DEFAULT_LANGUAGE
+    if language not in TEXTS:
+        return problem(400, 'Bad Request', f"Unknown language '{language}'", request)
     speed = body.speed if body.speed is not None and body.speed > 0 else DEFAULT_SPEED
 
     trace = TRACEPARENT.match(request.headers.get('traceparent', ''))
     trace_id = trace.group(1) if trace else '-'
     started = time.perf_counter()
     try:
-        wav = synthesizer.wav(body.text, style, speed)
+        wav = synthesizer.wav(body.text, style, speed, language)
     except Exception:
         log.exception('[%s] The synthesis of a text of %d chars with the speaker %s failed', trace_id,
                       len(body.text), body.speakerName)
@@ -144,8 +149,8 @@ def tts(body: TtsRequest, request: Request):
     if wav is None:
         log.warning('[%s] Nothing to say in a text of %d chars', trace_id, len(body.text))
         return problem(400, 'Bad Request', 'text has nothing to say', request)
-    log.info('[%s] Synthesized a text of %d chars with the speaker %s (%s, speed %.2f) in %.0f ms', trace_id,
-             len(body.text), body.speakerName, style, speed, millis)
+    log.info('[%s] Synthesized a text of %d chars in %s with the speaker %s (%s, speed %.2f) in %.0f ms', trace_id,
+             len(body.text), language, body.speakerName, style, speed, millis)
     return Response(wav, media_type='audio/wav')
 
 
