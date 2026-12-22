@@ -8,7 +8,7 @@ import onnxruntime
 import supertonic.loader
 from supertonic import TTS
 
-from app import text
+from app import finnish, text
 from app.audio import mp3_bytes, pcm_of_wav, wav_bytes
 from app.voices import STYLES
 
@@ -30,6 +30,10 @@ PAUSE_SECONDS = 0.3
 # from each other: synthesized one by one, the answers of two sentences lost 0.09 of the UTMOS score (4.32 -> 4.23,
 # 2026-11-16). The model takes about 1000 frames at most: a call of 1000 chars failed
 MAX_CHUNK_CHARS = 300
+
+# the languages of the service, each with its own numbers in words; Supertonic takes the same codes
+TEXTS = {'et': text, 'fi': finnish}
+DEFAULT_LANGUAGE = 'et'
 
 CUDA = 'CUDAExecutionProvider'
 CPU = 'CPUExecutionProvider'
@@ -82,6 +86,8 @@ class Synthesizer:
         # the first runs of the ONNX sessions (on the GPU also the kernels of CUDA: about 7 s without their cache)
         # and of the converter (Vabamorf) are slow
         self.wav('Kell on 8.15. Tere!', 'F5', 1.0)
+        # the dictionary of Voikko
+        self.wav('Bussi tulee 5 minuutissa.', 'F5', 1.0, 'fi')
         log.info('Supertonic is ready on the %s: %d workers, %d threads, %d steps, %d Hz, gain %.2f, normal speed '
                  '%.2f', 'GPU' if self.on_gpu else 'CPU', self.workers, threads, steps, rate, gain, normal_speed)
 
@@ -92,9 +98,9 @@ class Synthesizer:
     def unsupported(self, sentence: str) -> list[str]:
         return self._tts.model.text_processor.validate_text(sentence)[1]
 
-    def wav(self, source: str, style: str, speed: float) -> bytes | None:
+    def wav(self, source: str, style: str, speed: float, language: str = DEFAULT_LANGUAGE) -> bytes | None:
         """The WAV of the text, None when it has nothing to say (only symbols)."""
-        sentences = text.sentences(source, self.unsupported)
+        sentences = TEXTS[language].sentences(source, self.unsupported)
         if not sentences:
             return None
         pace = self.model_speed(speed)
@@ -102,7 +108,7 @@ class Synthesizer:
         voice = self._styles[style]
         # a slower voice pauses longer
         pause_seconds = PAUSE_SECONDS * self._normal_speed / pace
-        parts = self._in_turns(lambda chunk: self._chunk(chunk, voice, pace, steps, pause_seconds),
+        parts = self._in_turns(lambda chunk: self._chunk(chunk, voice, language, pace, steps, pause_seconds),
                                chunks(sentences))
         pause = np.zeros(int(pause_seconds * self._tts.sample_rate), dtype=np.float32)
         joined = [parts[0]]
@@ -125,8 +131,8 @@ class Synthesizer:
         results += [future.result() for future in waiting]
         return results
 
-    def _chunk(self, chunk: str, voice, pace: float, steps: int, pause_seconds: float) -> np.ndarray:
-        samples, _ = self._tts.synthesize(chunk, voice_style=voice, lang='et', speed=pace, total_steps=steps,
+    def _chunk(self, chunk: str, voice, language: str, pace: float, steps: int, pause_seconds: float) -> np.ndarray:
+        samples, _ = self._tts.synthesize(chunk, voice_style=voice, lang=language, speed=pace, total_steps=steps,
                                           max_chunk_length=MAX_CHUNK_CHARS, silence_duration=pause_seconds)
         return samples[0]
 

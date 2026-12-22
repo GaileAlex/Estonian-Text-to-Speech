@@ -8,6 +8,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     ORT_DISABLE_TELEMETRY=1 \
     CUDA_CACHE_PATH=/var/cache/cuda
 
+# Voikko (MPL/GPL/LGPL) and its Finnish dictionary (GPL): the cases of the words after the numbers, see app/finnish.py
+RUN apt-get update && apt-get install -y --no-install-recommends libvoikko1 voikko-fi && rm -rf /var/lib/apt/lists/*
+
 # supertonic asks for onnxruntime, the CPU build: next to onnxruntime-gpu it would replace the files of the GPU
 # build, so the package goes in without its dependencies (the others are in requirements.txt)
 COPY requirements.txt /tmp/requirements.txt
