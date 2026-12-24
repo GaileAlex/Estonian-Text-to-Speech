@@ -1,6 +1,6 @@
 # Estonian Text-to-Speech
 
-Estonian and Finnish speech synthesis for [gaile.ee](https://gaile.ee/): [Supertonic 3](https://huggingface.co/Supertone/supertonic-3)
+Estonian, Finnish and Latvian speech synthesis for [gaile.ee](https://gaile.ee/): [Supertonic 3](https://huggingface.co/Supertone/supertonic-3)
 on the GPU behind a small FastAPI service (`supertonic/`). The CV application calls it at
 `http://estonian-tts-supertonic-1:8380/api/tts` over the shared Docker network `kokoro-net`.
 
@@ -19,7 +19,10 @@ CV (cv-app) ── POST /api/tts ──▶ supertonic: sentences ─▶ numbers 
    viisteist", "1.–3. mail" → "esimesel kuni kolmandal mail"): the converter of TartuNLP,
    `supertonic/tts_preprocess_et` (MIT, a vendored copy with one change for estnltk 1.7), the front end of the old
    worker. A Finnish text gets the same from `app/finnish.py`: a number takes the case of the word after it
-   ("5 talossa" → "viidessä talossa"), found by Voikko. Characters Supertonic does not know become spaces.
+   ("5 talossa" → "viidessä talossa"), found by Voikko. A Latvian text gets it from `app/latvian.py`: the number takes
+   the gender and the case of its word ("5 minūtēs" → "piecās minūtēs"), told by the ending of that word, by the words
+   before it when the ending says too little ("maksā 2 €" → "maksā divus eiro"). Characters Supertonic does not know
+   become spaces.
 3. The sentences are joined into chunks of up to 300 characters, the chunk size of Supertonic itself, and each chunk
    is synthesized in one call: the sentences of a chunk get their intonation from each other. Synthesized one by
    one, as before 2026-11-16, the answers of two sentences sounded worse (UTMOS 4.23 instead of 4.32). The texts
@@ -37,6 +40,7 @@ CV (cv-app) ── POST /api/tts ──▶ supertonic: sentences ─▶ numbers 
 - **estnltk** 1.7 (Vabamorf morphology for the number converter, sentence tokenizer)
 - **Voikko** (`libvoikko`, the dictionary `voikko-fi` of Debian): the cases of the Finnish words; the sentences of a
   Finnish text are split by NLTK
+- Latvian needs no library: the rules of the endings and the sentences are in `app/latvian.py`
 - **Prometheus client**: the requests as `http_server_requests_seconds`, like the Micrometer metric of the Spring apps
 - **Docker Compose** with the NVIDIA runtime
 
@@ -86,7 +90,7 @@ a folder `tests;C` behind; other shells ignore it.
 | `text`        | string           | yes      | the text, at most 20 000 chars                                    |
 | `speakerName` | string           | yes      | a voice below, in any case                                        |
 | `speed`       | number or string | no       | tempo of CV: `0.6` very slow … `1.0` normal … `1.4` very fast     |
-| `language`    | string           | no       | `et` (without it) or `fi`                                         |
+| `language`    | string           | no       | `et` (without it), `fi` or `lv`                                   |
 
 ```bash
 curl -o tere.wav -H "Content-Type: application/json" \
@@ -108,6 +112,7 @@ one MP3 file (mono, `kbps` 48 by default, the rate of `TTS_SAMPLE_RATE`).
 | `lines`        | array  | yes      | 1 to 80 objects `{voice, text}`, a voice as in `/api/tts`; a text of at most 5 000 chars, 20 000 chars in all |
 | `pauseSeconds` | number | no       | between two lines, 0 to 5, `0.6` by default                   |
 | `kbps`         | number | no       | 16 to 128, `48` by default                                    |
+| `language`     | string | no       | of all the lines: `et` (without it), `fi` or `lv`             |
 
 The answer is `audio/mpeg`; its length in seconds is in the header `X-Seconds`. The errors are as of `/api/tts`,
 and 413 for a line or a clip above its size (CV sends lines of up to 1 300 chars and clips of up to 1 700).
@@ -125,6 +130,18 @@ old TartuNLP voices are still accepted, for the pages opened before the switch, 
 
 Checked on 2026-12-22: 8 everyday sentences by F3, F5, M2 and M4 heard back by Whisper large-v3, one wrong word of 200;
 22 sentences with numbers, dates, times and prices in F5 came back with the right values.
+
+### Latvian
+
+`app/latvian.py`, 2026-12-24. The readings are the table `supertonic/tests/latvian.tsv` (written, read), a test of the
+image: checked with the dictionary of AiLab (Tēzaurs) and by a second reader. All of them spoken by F5 and heard back by
+the Latvian Whisper of AiLab together with 6 everyday sentences in F5 and M2: 8 wrong words of 819, none of them a wrong
+number. The loudness is that of the other languages (−24.7 LUFS in F5, Estonian −25.0, Finnish −25.7) and so is
+`TTS_NORMAL_SPEED`: 17 letters a second in F5, 18.5 in Estonian and Finnish.
+
+An hour is read as the clock shows it, not as people say it: "8.30" is "astoņos trīsdesmit", not "pusdeviņos". What the
+rules cannot know: a noun with an ending of two cases takes the likelier one, and a foreign word after a number is
+counted as a masculine one.
 
 ### Speed
 

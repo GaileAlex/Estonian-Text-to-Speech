@@ -4,12 +4,13 @@ import threading
 import unittest
 import wave
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
 import numpy as np
 
-from app import finnish, main, text
+from app import finnish, latvian, main, text
 from app.audio import KNEE, limited, mp3_bytes, pcm_of_wav, wav_bytes
 from app.synthesizer import MAX_CHUNK_CHARS, MAX_MODEL_SPEED, MIN_MODEL_SPEED, PAUSE_SECONDS, Synthesizer, chunks
 from app.voices import LEGACY_VOICES, STYLES, style_of
@@ -156,6 +157,63 @@ class FinnishTextTest(unittest.TestCase):
         self.assertWords(['Minä, kuten aina, juon kahvia.'], 'Minä (kuten aina) juon *kahvia*.')
 
 
+class LatvianNumbersTest(unittest.TestCase):
+
+    def test_cardinals(self):
+        for number, words in {
+            0: 'nulle', 1: 'viens', 10: 'desmit', 11: 'vienpadsmit', 19: 'deviņpadsmit', 20: 'divdesmit',
+            21: 'divdesmit viens', 100: 'simt', 101: 'simt viens', 256: 'divsimt piecdesmit seši', 1000: 'tūkstoš',
+            1995: 'tūkstoš deviņsimt deviņdesmit pieci', 2026: 'divi tūkstoši divdesmit seši',
+            1_000_000: 'viens miljons', 2_500_000: 'divi miljoni piecsimt tūkstoši',
+        }.items():
+            with self.subTest(number):
+                self.assertEqual(words, latvian.cardinal(number))
+
+    def test_last_word_takes_the_gender_and_the_case(self):
+        self.assertEqual('divdesmit piecās', latvian.cardinal(25, latvian.FEM, latvian.LOC))
+        self.assertEqual('vienu', latvian.cardinal(1, latvian.FEM, latvian.ACC))
+        self.assertEqual('trim', latvian.cardinal(3, latvian.MASC, latvian.DAT))
+        self.assertEqual('divpadsmit', latvian.cardinal(12, latvian.FEM, latvian.DAT))
+
+    def test_ordinals(self):
+        for number, words in {
+            1: 'pirmais', 2: 'otrais', 3: 'trešais', 10: 'desmitais', 12: 'divpadsmitais', 20: 'divdesmitais',
+            24: 'divdesmit ceturtais', 31: 'trīsdesmit pirmais', 100: 'simtais',
+        }.items():
+            with self.subTest(number):
+                self.assertEqual(words, latvian.ordinal(number))
+        self.assertEqual('piektajā', latvian.ordinal(5, latvian.Form(latvian.FEM, latvian.SINGULAR, latvian.LOC)))
+
+
+class LatvianTextTest(unittest.TestCase):
+
+    def assertWords(self, expected, source):
+        self.assertEqual(expected, latvian.sentences(source, nothing_unsupported))
+
+    def test_table(self):
+        """The readings of latvian.tsv: checked with the dictionary of AiLab and by a second reader, see the README."""
+        rows = [line.split('\t') for line in
+                (Path(__file__).parent / 'latvian.tsv').read_text(encoding='utf-8').splitlines() if '\t' in line]
+        self.assertGreater(len(rows), 100)
+        for source, words in rows:
+            with self.subTest(source):
+                self.assertEqual(words, ' '.join(latvian.sentences(source, nothing_unsupported)))
+
+    def test_sentences_are_split(self):
+        self.assertWords(['Labdien!', 'Kā jums klājas?', 'Labi.'], 'Labdien! Kā jums klājas?\n**Labi**. ***')
+        self.assertWords(['Skola ir blakus.', 'Četrsimt piecdesmit eiro mēnesī.'], 'Skola ir blakus. 450 eiro mēnesī.')
+
+    def test_dot_of_an_ordinal_or_an_abbreviation_ends_no_sentence(self):
+        self.assertWords(['Tiekamies pirmajā maijā Rīgā.'], 'Tiekamies 1. maijā Rīgā.')
+        self.assertWords(['Es ēdu augļus, piemēram, ābolus.'], 'Es ēdu augļus, piem., ābolus.')
+
+    def test_text_without_numbers_stays(self):
+        self.assertWords(['Šodien ļoti auksts, ģērbies silti!'], 'Šodien ļoti auksts, ģērbies silti!')
+
+    def test_words_that_look_plural_are_left_alone(self):
+        self.assertWords(['Pareizā atbilde ir pieci un tas ir labi.'], 'Pareizā atbilde ir 5 un tas ir labi.')
+
+
 class LanguageTest(unittest.TestCase):
     """The language of a request picks the text in words and the language of Supertonic."""
 
@@ -179,8 +237,12 @@ class LanguageTest(unittest.TestCase):
         self.assertEqual(200, self.tts('fi').status_code)
         self.assertEqual([('Hei!', 'F5', 1.0, 'fi')], self.calls)
 
+    def test_latvian(self):
+        self.assertEqual(200, self.tts('lv').status_code)
+        self.assertEqual([('Hei!', 'F5', 1.0, 'lv')], self.calls)
+
     def test_unknown_language(self):
-        self.assertEqual(400, self.tts('lv').status_code)
+        self.assertEqual(400, self.tts('xx').status_code)
         self.assertEqual([], self.calls)
 
 
@@ -350,6 +412,39 @@ class TurnsTest(unittest.TestCase):
             self.synthesizer._in_turns(fail, [1, 2, 3])
 
 
+class ClipLanguageTest(unittest.TestCase):
+    """The language of POST /api/clip is of all its lines, Estonian without it as in /api/tts."""
+
+    REQUEST = SimpleNamespace(url=SimpleNamespace(path='/api/clip'))
+
+    def setUp(self):
+        self.lines = []
+        self.synthesizer = Synthesizer.__new__(Synthesizer)
+        self.synthesizer._rate = 22050
+        self.synthesizer.wav = lambda *line: self.lines.append(line) or wav_bytes(np.zeros(2205), 22050, 22050, 1.0)
+        patcher = mock.patch.object(main, 'synthesizer', self.synthesizer)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def clip(self, **fields):
+        return main.clip(main.ClipRequest(lines=[main.ClipLine(voice='F5', text='Labdien!'),
+                                                 main.ClipLine(voice='M2', text='Sveiki!')], **fields), self.REQUEST)
+
+    def test_estonian_without_a_language(self):
+        self.assertEqual(200, self.clip().status_code)
+        self.assertEqual([('Labdien!', 'F5', 1.0, 'et'), ('Sveiki!', 'M2', 1.0, 'et')], self.lines)
+
+    def test_language_of_every_line(self):
+        self.assertEqual(200, self.clip(language='lv').status_code)
+        self.assertEqual([('Labdien!', 'F5', 1.0, 'lv'), ('Sveiki!', 'M2', 1.0, 'lv')], self.lines)
+
+    def test_unknown_language(self):
+        response = self.clip(language='xx')
+        self.assertEqual(400, response.status_code)
+        self.assertIn(b"Unknown language 'xx'", response.body)
+        self.assertEqual([], self.lines)
+
+
 class ClipLimitsTest(unittest.TestCase):
     """POST /api/clip refuses the sizes CV never sends, before any synthesis."""
 
@@ -357,7 +452,7 @@ class ClipLimitsTest(unittest.TestCase):
 
     def setUp(self):
         self.clips = []
-        fake = SimpleNamespace(clip=lambda lines, pause, kbps: self.clips.append(lines) or (b'mp3', 1.0))
+        fake = SimpleNamespace(clip=lambda lines, pause, kbps, language: self.clips.append(lines) or (b'mp3', 1.0))
         patcher = mock.patch.object(main, 'synthesizer', fake)
         patcher.start()
         self.addCleanup(patcher.stop)
