@@ -8,7 +8,7 @@ import onnxruntime
 import supertonic.loader
 from supertonic import TTS
 
-from app import finnish, text
+from app import finnish, latvian, text
 from app.audio import mp3_bytes, pcm_of_wav, wav_bytes
 from app.voices import STYLES
 
@@ -32,7 +32,7 @@ PAUSE_SECONDS = 0.3
 MAX_CHUNK_CHARS = 300
 
 # the languages of the service, each with its own numbers in words; Supertonic takes the same codes
-TEXTS = {'et': text, 'fi': finnish}
+TEXTS = {'et': text, 'fi': finnish, 'lv': latvian}
 DEFAULT_LANGUAGE = 'et'
 
 CUDA = 'CUDAExecutionProvider'
@@ -136,13 +136,14 @@ class Synthesizer:
                                           max_chunk_length=MAX_CHUNK_CHARS, silence_duration=pause_seconds)
         return samples[0]
 
-    def clip(self, lines: list[tuple[str, str]], pause_seconds: float, kbps: int) -> tuple[bytes, float] | None:
-        """The lines (voice style, text) read one after the other with a pause between them: an MP3 file and its
-        length in seconds; None when no line has anything to say."""
+    def clip(self, lines: list[tuple[str, str]], pause_seconds: float, kbps: int,
+             language: str = DEFAULT_LANGUAGE) -> tuple[bytes, float] | None:
+        """The lines (voice style, text) of one language read one after the other with a pause between them: an MP3
+        file and its length in seconds; None when no line has anything to say."""
         parts = []
         rate = self._rate
         for style, line in lines:
-            wav = self.wav(line, style, 1.0)
+            wav = self.wav(line, style, 1.0, language)
             if wav is not None:
                 pcm, rate = pcm_of_wav(wav)
                 parts.append(pcm)
